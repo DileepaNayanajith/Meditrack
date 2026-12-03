@@ -5,7 +5,12 @@ pipeline {
 
   options {
     disableConcurrentBuilds()
+    skipDefaultCheckout()
     timestamps()
+  }
+
+  triggers {
+    pollSCM('H/5 * * * *')
   }
 
   environment {
@@ -32,6 +37,12 @@ pipeline {
     stage('Build') {
       steps {
         sh 'docker compose --env-file "$ENV_FILE" build'
+      }
+    }
+
+    stage('Test Backend') {
+      steps {
+        sh 'docker compose --env-file "$ENV_FILE" run --rm --no-deps backend npm test'
       }
     }
 
