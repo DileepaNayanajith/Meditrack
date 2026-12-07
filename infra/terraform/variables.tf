@@ -3,6 +3,12 @@ variable "resource_group_name" {
   description = "Existing Azure resource group approved for the Meditrack demo."
 }
 
+variable "deployment_location" {
+  type        = string
+  default     = null
+  description = "Azure region for the VM and network resources. Defaults to the existing resource group's location."
+}
+
 variable "vm_size" {
   type        = string
   default     = "Standard_B2s"

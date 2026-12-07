@@ -27,6 +27,8 @@ terraform -chdir=infra/terraform output
 
 Replace the example CIDRs with the real approved addresses. Keep Terraform state and plan files private. Register the Azure resource providers through the subscription owner if needed. Verify the VM host key from a trusted Azure console before adding it to your SSH known-hosts file.
 
+To provision in a different region from the existing resource group, set `TF_VAR_deployment_location` to the Azure region code and `TF_VAR_vm_size` to an available size in that region before planning.
+
 Run the one-time Ansible bootstrap from the repository root with a controller that can reach the VM.
 
 ```bash

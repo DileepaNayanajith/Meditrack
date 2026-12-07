@@ -22,13 +22,14 @@ data "azurerm_resource_group" "deployment" {
 
 locals {
   resource_group = data.azurerm_resource_group.deployment
+  location       = coalesce(var.deployment_location, local.resource_group.location)
   name           = "meditrack-demo"
 }
 
 resource "azurerm_virtual_network" "deployment" {
   name                = "${local.name}-vnet"
   resource_group_name = local.resource_group.name
-  location            = local.resource_group.location
+  location            = local.location
   address_space       = ["10.16.0.0/16"]
 }
 
@@ -42,7 +43,7 @@ resource "azurerm_subnet" "deployment" {
 resource "azurerm_network_security_group" "deployment" {
   name                = "${local.name}-nsg"
   resource_group_name = local.resource_group.name
-  location            = local.resource_group.location
+  location            = local.location
 
   security_rule {
     name                       = "allow-admin-and-deploy-agent-ssh"
@@ -72,7 +73,7 @@ resource "azurerm_network_security_group" "deployment" {
 resource "azurerm_public_ip" "deployment" {
   name                = "${local.name}-ip"
   resource_group_name = local.resource_group.name
-  location            = local.resource_group.location
+  location            = local.location
   allocation_method   = "Static"
   sku                 = "Standard"
 }
@@ -80,7 +81,7 @@ resource "azurerm_public_ip" "deployment" {
 resource "azurerm_network_interface" "deployment" {
   name                = "${local.name}-nic"
   resource_group_name = local.resource_group.name
-  location            = local.resource_group.location
+  location            = local.location
 
   ip_configuration {
     name                          = "app"
@@ -98,7 +99,7 @@ resource "azurerm_network_interface_security_group_association" "deployment" {
 resource "azurerm_linux_virtual_machine" "deployment" {
   name                            = local.name
   resource_group_name             = local.resource_group.name
-  location                        = local.resource_group.location
+  location                        = local.location
   size                            = var.vm_size
   admin_username                  = var.admin_username
   disable_password_authentication = true
