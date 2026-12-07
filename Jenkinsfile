@@ -27,7 +27,7 @@ pipeline {
           string(credentialsId: 'meditrack-actions-read', variable: 'GH_TOKEN'),
           usernamePassword(credentialsId: 'meditrack-ghcr-pull', usernameVariable: 'GHCR_USER', passwordVariable: 'GHCR_PULL_TOKEN')
         ]) {
-          sh 'bash cd/deploy.sh'
+          sh 'bash deploy.sh'
         }
       }
     }
