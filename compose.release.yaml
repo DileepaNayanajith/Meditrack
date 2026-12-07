@@ -1,0 +1,7 @@
+services:
+  backend:
+    image: ${MEDITRACK_BACKEND_IMAGE:?Set MEDITRACK_BACKEND_IMAGE}
+    build: !reset null
+  frontend:
+    image: ${MEDITRACK_FRONTEND_IMAGE:?Set MEDITRACK_FRONTEND_IMAGE}
+    build: !reset null
