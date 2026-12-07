@@ -1,0 +1,82 @@
+trigger: none
+pr: none
+
+parameters:
+  - name: commitSha
+    type: string
+    default: ''
+  - name: frontendImage
+    type: string
+    default: ''
+  - name: backendImage
+    type: string
+    default: ''
+
+variables:
+  - group: meditrack-cd
+
+stages:
+  - stage: Deploy
+    displayName: Deploy Meditrack to Azure
+    lockBehavior: runLatest
+    jobs:
+      - deployment: DeployMeditrack
+        environment: meditrack-azure
+        pool:
+          name: meditrack-cd
+        timeoutInMinutes: 20
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - download: none
+                - checkout: self
+                  clean: true
+
+                - bash: |
+                    set -euo pipefail
+                    [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+                    [[ "$BUILD_SOURCEBRANCH" == refs/heads/main ]]
+                    [[ "$BUILD_SOURCEVERSION" == "$RELEASE_SHA" ]]
+                    [[ "$(git rev-parse HEAD)" == "$RELEASE_SHA" ]]
+                    [[ "$(git ls-remote origin refs/heads/main | cut -f1)" == "$RELEASE_SHA" ]]
+                    [[ "$FRONTEND_IMAGE" =~ ^docker[.]io/dileepanayanajith/meditrack-frontend@sha256:[0-9a-f]{64}$ ]]
+                    [[ "$BACKEND_IMAGE" =~ ^docker[.]io/dileepanayanajith/meditrack-backend@sha256:[0-9a-f]{64}$ ]]
+                    echo "Deploying $RELEASE_SHA with $FRONTEND_IMAGE and $BACKEND_IMAGE"
+                  displayName: Verify incoming release
+                  env:
+                    RELEASE_SHA: ${{ parameters.commitSha }}
+                    FRONTEND_IMAGE: ${{ parameters.frontendImage }}
+                    BACKEND_IMAGE: ${{ parameters.backendImage }}
+
+                - task: DownloadSecureFile@1
+                  name: deploymentKey
+                  inputs:
+                    secureFile: meditrack-deploy-key
+                  displayName: Load Meditrack SSH key
+
+                - bash: |
+                    set -euo pipefail
+                    umask 077
+                    [[ -n "$DEPLOY_HOST" && -n "$DEPLOY_USER" && -n "$SSH_KNOWN_HOSTS" ]]
+                    tmp_dir="$(mktemp -d)"
+                    trap 'rm -rf "$tmp_dir"' EXIT
+                    echo "$SSH_KNOWN_HOSTS" > "$tmp_dir/known_hosts"
+                    export ANSIBLE_SSH_ARGS="-o UserKnownHostsFile=$tmp_dir/known_hosts -o StrictHostKeyChecking=yes"
+                    export ANSIBLE_HOST_KEY_CHECKING=True
+                    export ANSIBLE_COLLECTIONS_PATH="$tmp_dir/collections"
+
+                    python3 -m venv "$tmp_dir/venv"
+                    "$tmp_dir/venv/bin/pip" install 'ansible-core>=2.19,<2.20'
+                    "$tmp_dir/venv/bin/ansible-galaxy" collection install -r ansible/requirements.yml
+                    python3 -c 'import json, os; print(json.dumps({"release_sha":os.environ["RELEASE_SHA"],"frontend_image":os.environ["FRONTEND_IMAGE"],"backend_image":os.environ["BACKEND_IMAGE"]}))' > "$tmp_dir/release.json"
+                    "$tmp_dir/venv/bin/ansible-playbook" -i "$DEPLOY_HOST," -u "$DEPLOY_USER" --private-key "$SSH_PRIVATE_KEY" -e "@$tmp_dir/release.json" ansible/deploy.yml
+                  displayName: Deploy and verify with Ansible
+                  env:
+                    DEPLOY_HOST: $(MEDITRACK_HOST)
+                    DEPLOY_USER: $(MEDITRACK_SSH_USER)
+                    SSH_KNOWN_HOSTS: $(MEDITRACK_KNOWN_HOSTS)
+                    SSH_PRIVATE_KEY: $(deploymentKey.secureFilePath)
+                    RELEASE_SHA: ${{ parameters.commitSha }}
+                    FRONTEND_IMAGE: ${{ parameters.frontendImage }}
+                    BACKEND_IMAGE: ${{ parameters.backendImage }}

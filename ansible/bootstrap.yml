@@ -1,0 +1,78 @@
+---
+- name: Prepare the Azure Ubuntu VM
+  hosts: all
+  become: true
+  tasks:
+    - name: Install repository prerequisites
+      ansible.builtin.apt:
+        name:
+          - ca-certificates
+          - python3
+          - python3-apt
+          - python3-requests
+        update_cache: true
+
+    - name: Create the APT keyring directory
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: '0755'
+
+    - name: Install Docker's APT signing key
+      ansible.builtin.get_url:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        dest: /etc/apt/keyrings/docker.asc
+        mode: '0644'
+
+    - name: Configure the Docker Ubuntu repository
+      ansible.builtin.apt_repository:
+        repo: 'deb [signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu {{ ansible_facts.distribution_release }} stable'
+        filename: docker
+        state: present
+
+    - name: Install Docker Engine and its Compose plugin
+      ansible.builtin.apt:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-buildx-plugin
+          - docker-compose-plugin
+        state: present
+
+    - name: Enable the Docker service
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Create private deployment paths
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0750'
+      loop:
+        - /opt/meditrack
+        - /opt/meditrack/releases
+
+    - name: Check whether app secrets already exist
+      ansible.builtin.stat:
+        path: /opt/meditrack/app.env
+      register: app_env
+
+    - name: Generate VM-local credentials once
+      ansible.builtin.copy:
+        dest: /opt/meditrack/app.env
+        content: |
+          MYSQL_ROOT_PASSWORD={{ lookup('ansible.builtin.password', '/dev/null', length=64, chars=['hexdigits']) }}
+          MYSQL_PASSWORD={{ lookup('ansible.builtin.password', '/dev/null', length=64, chars=['hexdigits']) }}
+          JWT_SECRET={{ lookup('ansible.builtin.password', '/dev/null', length=64, chars=['hexdigits']) }}
+          FRONTEND_PORT=8081
+        owner: root
+        group: root
+        mode: '0600'
+        force: false
+      no_log: true
+      when: not app_env.stat.exists
