@@ -59,10 +59,12 @@ if [[ -z "$artifact" ]]; then
   exit 0
 fi
 
-# This public endpoint lets Jenkins reuse its existing credentials unchanged.
 azure_pipeline='https://dev.azure.com/dileepanayanajith3800265/c893b414-7600-4f5c-8003-629c905d26eb/_build/results?buildId='
-checks="$(curl --fail --silent --show-error --retry 2 --max-time 15 \
-  "https://api.github.com/repos/$repo/commits/$sha/check-runs?check_name=DileepaNayanajith.Meditrack&filter=latest")"
+if ! checks="$(gh api --method GET "repos/$repo/commits/$sha/check-runs" \
+  -f check_name=DileepaNayanajith.Meditrack -f filter=latest)"; then
+  echo 'Could not read Azure CI checks from GitHub. Verify the Jenkins token has Checks: Read.' >&2
+  exit 1
+fi
 azure_run="$(jq -er --arg sha "$sha" --arg url "$azure_pipeline" '
   [.check_runs[] | select(.app.slug == "azure-pipelines" and
      .name == "DileepaNayanajith.Meditrack" and .head_sha == $sha and
