@@ -7,13 +7,18 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
-
+    timeout-minutes: 20
     steps:
       - name: Checkout source code
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -23,6 +28,12 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Lint frontend when configured
+        run: npm run lint --if-present
+
+      - name: Test frontend when configured
+        run: npm test --if-present
+
       - name: Build frontend
         run: npm run build
 
@@ -30,8 +41,33 @@ jobs:
         working-directory: backend
         run: npm ci
 
+      - name: Lint backend when configured
+        working-directory: backend
+        run: npm run lint --if-present
+
+      - name: Run backend unit tests
+        working-directory: backend
+        run: npm test
+
       - name: Validate Docker Compose
         run: docker compose config --quiet
 
       - name: Build Docker images
-        run: docker compose build
+        run: docker compose build --pull frontend backend
+
+      - name: Scan application images with Trivy
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/trivy-cache"
+          for service in frontend backend; do
+            docker save "meditrack-$service" --output "$RUNNER_TEMP/$service.tar"
+          done
+          failed=0
+          for service in frontend backend; do
+            docker run --rm \
+              -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" \
+              -v "$RUNNER_TEMP/$service.tar:/image.tar:ro" \
+              aquasec/trivy:0.77.0 image --input /image.tar \
+              --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --timeout 10m || failed=1
+          done
+          exit "$failed"
