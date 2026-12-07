@@ -49,6 +49,14 @@ jobs:
         working-directory: backend
         run: npm test
 
+      - name: Generate disposable smoke-test credentials
+        run: |
+          for key in MYSQL_ROOT_PASSWORD MYSQL_PASSWORD JWT_SECRET; do
+            value="$(openssl rand -hex 24)"
+            echo "::add-mask::$value"
+            printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
+          done
+
       - name: Validate deployment scripts and Compose configuration
         env:
           MEDITRACK_FRONTEND_IMAGE: meditrack-frontend:latest
@@ -92,6 +100,14 @@ jobs:
 
       - name: Build and scan the exact images to publish
         run: bash ci/build-and-scan.sh
+
+      - name: Generate disposable smoke-test credentials
+        run: |
+          for key in MYSQL_ROOT_PASSWORD MYSQL_PASSWORD JWT_SECRET; do
+            value="$(openssl rand -hex 24)"
+            echo "::add-mask::$value"
+            printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
+          done
 
       - name: Smoke-test the release images
         run: |
