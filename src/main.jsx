@@ -74,7 +74,7 @@ function AuthPage({ onAuthenticated }) {
   }
 
   const titles = {
-    login: ['WELCOME BACK', 'Sign in to your', 'workspace.', 'Your live inventory is ready when you are.'],
+    login: ['WELCOME BACK', 'Sign in to your', 'workspace.', 'rack medicine stock and expiry in one place.'],
     register: ['CREATE ACCOUNT', 'Start your', 'workspace.', 'Create an account stored securely in MySQL.'],
     forgot: ['PASSWORD RESET', 'Reset your', 'password.', 'Choose a new password for your registered email.'],
   }
