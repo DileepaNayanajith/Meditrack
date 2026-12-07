@@ -59,6 +59,23 @@ if [[ -z "$artifact" ]]; then
   exit 0
 fi
 
+# This public endpoint lets Jenkins reuse its existing credentials unchanged.
+azure_pipeline='https://dev.azure.com/dileepanayanajith3800265/c893b414-7600-4f5c-8003-629c905d26eb/_build/results?buildId='
+checks="$(curl --fail --silent --show-error --retry 2 --max-time 15 \
+  "https://api.github.com/repos/$repo/commits/$sha/check-runs?check_name=DileepaNayanajith.Meditrack&filter=latest")"
+azure_run="$(jq -er --arg sha "$sha" --arg url "$azure_pipeline" '
+  [.check_runs[] | select(.app.slug == "azure-pipelines" and
+     .name == "DileepaNayanajith.Meditrack" and .head_sha == $sha and
+     .status == "completed" and .conclusion == "success" and
+     (.details_url | startswith($url)) and
+     (.details_url | ltrimstr($url) | test("^[0-9]+$")))]
+  | .[0].details_url // ""
+' <<<"$checks")"
+if [[ -z "$azure_run" ]]; then
+  echo "Waiting for successful Azure CI for $sha"
+  exit 0
+fi
+
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 mkdir "$scratch/docker"
@@ -86,6 +103,12 @@ for image in "$frontend" "$backend"; do
   [[ "$(docker inspect --type image --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" == "$sha" ]]
 done
 
+main_sha="$(git ls-remote --exit-code "https://github.com/$repo.git" refs/heads/main | cut -f1)"
+if [[ "$main_sha" != "$sha" ]]; then
+  echo "Main advanced past $sha. Waiting for the next checkout."
+  exit 0
+fi
+
 mysql_id="$("${base[@]}" ps -q mysql)"
 [[ -n "$mysql_id" && "$(docker inspect --format '{{.State.Health.Status}}' "$mysql_id")" == healthy ]] || {
   echo 'The existing MySQL container must be healthy before deploying'
@@ -107,7 +130,7 @@ mv "$state/previous.tmp" "$state/previous.json"
 if apply_images "$frontend" "$backend"; then
   printf '%s\n' "$sha" > "$state/deployed.tmp"
   mv "$state/deployed.tmp" "$state/deployed"
-  echo "Deployed $sha from GitHub Actions run $run and verified frontend and API health"
+  echo "Deployed $sha from GitHub Actions run $run after Azure CI ($azure_run). Frontend and API health verified"
 else
   printf '%s\n' "$sha" > "$state/failed"
   if restore_previous; then echo "Rolled back $sha to the previous healthy image pair"; else echo 'Automatic rollback failed'; fi
