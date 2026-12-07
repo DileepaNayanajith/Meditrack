@@ -86,6 +86,9 @@ manifest="$scratch/release.json"
 [[ "$(jq -er .sha "$manifest")" == "$sha" ]]
 frontend="$(jq -er .frontend "$manifest")"
 backend="$(jq -er .backend "$manifest")"
+if [[ "$frontend" == docker.io/dileepanayanajith/meditrack-frontend@sha256:* ]]; then
+  registry=docker.io/dileepanayanajith
+fi
 for service in frontend backend; do
   reference="${!service}"
   prefix="$registry/meditrack-$service@sha256:"
@@ -96,11 +99,15 @@ done
 host="${DOCKER_HOST:-}"
 if [[ -z "$host" ]]; then host="$(docker context inspect --format '{{.Endpoints.docker.Host}}' "$(docker context show)")"; fi
 registry_docker=(docker --config "$scratch/docker" --host "$host")
-printf '%s' "$GHCR_PULL_TOKEN" | "${registry_docker[@]}" login ghcr.io -u "$GHCR_USER" --password-stdin
+if [[ "$registry" == ghcr.io/* ]]; then
+  printf '%s' "$GHCR_PULL_TOKEN" | "${registry_docker[@]}" login ghcr.io -u "$GHCR_USER" --password-stdin
+fi
 unset GHCR_PULL_TOKEN GH_TOKEN
 "${registry_docker[@]}" pull "$frontend"
 "${registry_docker[@]}" pull "$backend"
-"${registry_docker[@]}" logout ghcr.io >/dev/null
+if [[ "$registry" == ghcr.io/* ]]; then
+  "${registry_docker[@]}" logout ghcr.io >/dev/null
+fi
 for image in "$frontend" "$backend"; do
   [[ "$(docker inspect --type image --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" == "$sha" ]]
 done
