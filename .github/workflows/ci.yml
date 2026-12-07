@@ -49,8 +49,15 @@ jobs:
         working-directory: backend
         run: npm test
 
-      - name: Validate Docker Compose
-        run: docker compose config --quiet
+      - name: Validate deployment scripts and Compose configuration
+        env:
+          MEDITRACK_FRONTEND_IMAGE: meditrack-frontend:latest
+          MEDITRACK_BACKEND_IMAGE: meditrack-backend:latest
+        run: |
+          bash -n deploy.sh
+          bash -n ci/build-and-scan.sh
+          docker compose config --quiet
+          docker compose -f compose.yaml -f compose.release.yaml config --quiet
 
       - name: Build and scan both images
         run: bash ci/build-and-scan.sh
