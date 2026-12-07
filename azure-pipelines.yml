@@ -3,21 +3,28 @@ trigger:
     include:
       - main
 
-pr:
-  branches:
-    include:
-      - main
+pr: none
 
 pool:
-  vmImage: 'ubuntu-latest'
+  name: Default
+  demands:
+    - Agent.Name -equals meditrack-mac
 
 steps:
   - checkout: self
+    clean: true
 
   - task: NodeTool@0
     inputs:
       versionSpec: '22.x'
     displayName: 'Setup Node.js'
+
+  - script: |
+      node --version
+      npm --version
+      docker --version
+      docker compose version
+    displayName: 'Verify build environment'
 
   - script: npm ci
     displayName: 'Install frontend dependencies'
