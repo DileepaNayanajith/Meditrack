@@ -10,34 +10,52 @@ pool:
   demands:
     - Agent.Name -equals meditrack-mac
 
-steps:
-  - checkout: self
-    clean: true
+jobs:
+- job: ValidateMain
+  condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), ne(variables['Build.Reason'], 'PullRequest'))
+  steps:
+    - checkout: self
+      clean: true
 
-  - task: NodeTool@0
-    inputs:
-      versionSpec: '22.x'
-    displayName: 'Setup Node.js'
+    - task: UseNode@1
+      inputs:
+        version: '22.x'
+      displayName: 'Setup Node.js'
 
-  - script: |
-      node --version
-      npm --version
-      docker --version
-      docker compose version
-    displayName: 'Verify build environment'
+    - script: |
+        node --version
+        npm --version
+        docker --version
+        docker compose version
+      displayName: 'Verify build environment'
 
-  - script: npm ci
-    displayName: 'Install frontend dependencies'
+    - script: npm ci
+      displayName: 'Install frontend dependencies'
 
-  - script: npm run build
-    displayName: 'Build frontend'
+    - script: node --test test/*.test.js
+      displayName: 'Run frontend unit tests'
 
-  - script: npm ci
-    workingDirectory: backend
-    displayName: 'Install backend dependencies'
+    - script: npm run build
+      displayName: 'Build frontend'
 
-  - script: docker compose config --quiet
-    displayName: 'Validate Docker Compose'
+    - script: npm ci
+      workingDirectory: backend
+      displayName: 'Install backend dependencies'
 
-  - script: docker compose build
-    displayName: 'Build Docker images'
+    - script: npm test
+      workingDirectory: backend
+      displayName: 'Run backend unit tests'
+
+    - script: docker compose config --quiet
+      displayName: 'Validate Docker Compose'
+      env:
+        MYSQL_ROOT_PASSWORD: ci-config-only
+        MYSQL_PASSWORD: ci-config-only
+        JWT_SECRET: ci-config-only
+
+    - script: docker compose -p meditrack-azure build
+      displayName: 'Build Docker images'
+      env:
+        MYSQL_ROOT_PASSWORD: ci-config-only
+        MYSQL_PASSWORD: ci-config-only
+        JWT_SECRET: ci-config-only
