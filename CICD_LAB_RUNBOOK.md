@@ -8,7 +8,7 @@ flowchart TD
   B --> C[Build frontend and container images]
   C --> D[Scan with Trivy and smoke-test against MySQL]
   D --> E{Successful main run?}
-  E -->|Yes| F[Publish private GHCR images and digest manifest]
+  E -->|Yes| F[Publish container images and digest manifest]
   E -->|No| G[Keep current deployment]
   F --> H[Jenkins polls GitHub over HTTPS]
   H --> I[Pull exact digests and update application containers]
@@ -17,7 +17,9 @@ flowchart TD
   J -->|No| L[Restore previous image pair]
 ```
 
-GitHub Actions publishes both images with the full commit SHA and `latest`. Jenkins deploys the SHA-256 digests in the release manifest for the checked-out main revision. It checks that Actions reports the run as successful before using the manifest. The pipeline polls every five minutes from inside the lab. It needs outbound HTTPS to GitHub and GHCR.
+GitHub Actions publishes the validated images to `dileepanayanajith/meditrack-frontend` and `dileepanayanajith/meditrack-backend` on Docker Hub when the repository secret `DOCKERHUB_TOKEN` is configured. The Docker Hub token needs Read and Write permissions. With no Docker Hub token configured, GitHub Actions publishes to GHCR. Both paths tag images with the full commit SHA and `latest`.
+
+Jenkins polls every five minutes from inside the lab. It requires a successful Azure Pipelines check and GitHub Actions release for the checked-out main commit, then pulls the two SHA-256 digests from that release manifest. Public Docker Hub pulls use the registry without a login. The agent needs outbound HTTPS to GitHub and the registry in the manifest.
 
 ## Prepare the existing Ubuntu Lab PC
 
@@ -57,7 +59,7 @@ In Jenkins, configure the existing Pipeline script from SCM to use the Meditrack
 | Jenkins ID | Credential type | Value |
 | --- | --- | --- |
 | `meditrack-actions-read` | Secret text | GitHub fine-grained token limited to Meditrack with Actions read access. This reads successful run metadata and downloads the digest manifest. |
-| `meditrack-ghcr-pull` | Username with password | GitHub username and a classic GitHub token with only `read:packages`. The account must have read access to both private GHCR packages. |
+| `meditrack-ghcr-pull` | Username with password | GitHub username and a classic GitHub token with only `read:packages`. Jenkins uses this token for GitHub commit checks and when pulling an older GHCR release. The account needs package access for GHCR pulls. |
 
 Save the job and select **Build Now** after the new pipeline reaches main. Then check its console for the Actions run ID and commit SHA. Every following job polls on its own schedule.
 
@@ -74,7 +76,7 @@ bash deploy.sh rollback
 ## Evaluation checklist
 
 1. Open the Meditrack CI run and show frontend and backend unit tests, Docker builds, both Trivy scans, and the Compose smoke test.
-2. Show that the pull request runs validation and skips publishing. Open the successful main run and show the two private packages and release manifest.
+2. Show that the pull request runs validation and skips publishing. Open the successful main workflow and Azure check for the same commit. Show both SHA tags in Docker Hub and their digests in the release manifest.
 3. Open Jenkins locally and match the deployed SHA to the main run. Verify the frontend and the proxied API using the actual configured frontend port. The default is 8081.
 
 ```bash
