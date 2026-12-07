@@ -1,0 +1,21 @@
+---
+- name: Check the frontend
+  ansible.builtin.uri:
+    url: http://127.0.0.1:8081/
+    status_code: 200
+  register: frontend_health
+  until: frontend_health.status == 200
+  retries: 12
+  delay: 5
+
+- name: Check the backend and database through the frontend proxy
+  ansible.builtin.uri:
+    url: http://127.0.0.1:8081/api/health
+    status_code: 200
+  register: api_health
+  until:
+    - api_health.status == 200
+    - (api_health.json | default({})).get('status') == 'online'
+    - (api_health.json | default({})).get('database') == 'connected'
+  retries: 12
+  delay: 5

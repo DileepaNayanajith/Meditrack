@@ -1,0 +1,167 @@
+pipeline {
+  agent { label 'rootless-docker' }
+
+  options {
+    disableConcurrentBuilds()
+    skipDefaultCheckout()
+    timestamps()
+    timeout(time: 40, unit: 'MINUTES')
+  }
+
+  triggers { pollSCM('H/2 * * * *') }
+
+  environment {
+    AZURE_PROJECT_URL = 'https://dev.azure.com/dileepanayanajith3800265/meditrack'
+    DOCKERHUB_NAMESPACE = 'docker.io/dileepanayanajith'
+    SOURCE_URL = 'https://github.com/DileepaNayanajith/Meditrack'
+  }
+
+  stages {
+    stage('Checkout trusted main') {
+      steps {
+        script {
+          env.RELEASE_SHA = checkout(scm).GIT_COMMIT
+          env.CI_PROJECT = "meditrack-ci-${env.BUILD_NUMBER}-${env.RELEASE_SHA.take(12)}"
+        }
+        sh '''#!/usr/bin/env bash
+set -euo pipefail
+[[ "$RELEASE_SHA" == "$(git ls-remote origin refs/heads/main | cut -f1)" ]]
+[[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+'''
+      }
+    }
+
+    stage('Test and build') {
+      steps {
+        sh '''#!/usr/bin/env bash
+set -euo pipefail
+
+git archive HEAD | docker run --rm -i node:22-bookworm-slim sh -ec '
+  mkdir /source
+  cd /source
+  tar -xf -
+  npm ci
+  npm run lint --if-present
+  node --test test/*.test.js
+  npm run build
+  cd backend
+  npm ci
+  npm run lint --if-present
+  npm test
+'
+
+docker build --pull --label "org.opencontainers.image.source=$SOURCE_URL" --label "org.opencontainers.image.revision=$RELEASE_SHA" -t "$CI_PROJECT-frontend" .
+docker build --pull --label "org.opencontainers.image.source=$SOURCE_URL" --label "org.opencontainers.image.revision=$RELEASE_SHA" -t "$CI_PROJECT-backend" backend
+'''
+      }
+    }
+
+    stage('Scan and smoke-test images') {
+      steps {
+        sh '''#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+tmp_dir="$(mktemp -d)"
+compose=(docker compose -p "$CI_PROJECT" -f compose.yaml -f "$tmp_dir/compose.ci.yml")
+cleanup() {
+  if [[ -f "$tmp_dir/compose.ci.yml" ]]; then
+    "${compose[@]}" down --volumes --remove-orphans
+  fi
+  rm -rf "$tmp_dir"
+}
+trap cleanup EXIT
+
+mkdir "$tmp_dir/cache"
+for service in frontend backend; do
+  docker save "$CI_PROJECT-$service" --output "$tmp_dir/image.tar"
+  # Root inside rootless Docker maps to the Jenkins user's host UID.
+  docker run --rm -v "$tmp_dir/cache:/trivy-cache" -v "$tmp_dir/image.tar:/image.tar:ro" aquasec/trivy:0.77.0 --cache-dir /trivy-cache image --input /image.tar --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --timeout 10m
+done
+
+export MYSQL_ROOT_PASSWORD="$(openssl rand -hex 24)"
+export MYSQL_PASSWORD="$(openssl rand -hex 24)"
+export JWT_SECRET="$(openssl rand -hex 24)"
+export MEDITRACK_FRONTEND_IMAGE="$CI_PROJECT-frontend"
+export MEDITRACK_BACKEND_IMAGE="$CI_PROJECT-backend"
+cat > "$tmp_dir/compose.ci.yml" <<'YAML'
+services:
+  mysql:
+    ports: !reset []
+  backend:
+    ports: !reset []
+    image: ${MEDITRACK_BACKEND_IMAGE}
+    build: !reset null
+  frontend:
+    ports: !reset []
+    image: ${MEDITRACK_FRONTEND_IMAGE}
+    build: !reset null
+YAML
+"${compose[@]}" up -d --no-build --wait --wait-timeout 150
+"${compose[@]}" exec -T frontend wget -qO /dev/null http://127.0.0.1/
+"${compose[@]}" exec -T frontend wget -qO- http://127.0.0.1/api/health | jq -e '.status == "online" and .database == "connected"'
+'''
+      }
+    }
+
+    stage('Publish validated Docker Hub images') {
+      steps {
+        withCredentials([usernamePassword(credentialsId: 'meditrack-dockerhub-push', usernameVariable: 'DOCKERHUB_USER', passwordVariable: 'DOCKERHUB_TOKEN')]) {
+          sh '''#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+[[ "$RELEASE_SHA" == "$(git ls-remote origin refs/heads/main | cut -f1)" ]]
+tmp_dir="$(mktemp -d)"
+docker_host="${DOCKER_HOST:-$(docker context inspect "$(docker context show)" --format '{{.Endpoints.docker.Host}}')}"
+docker_cli=(docker --config "$tmp_dir" --host "$docker_host")
+trap 'rm -rf "$tmp_dir"' EXIT
+
+printf '%s' "$DOCKERHUB_TOKEN" | "${docker_cli[@]}" login -u "$DOCKERHUB_USER" --password-stdin
+unset DOCKERHUB_TOKEN
+for service in frontend backend; do
+  image="$DOCKERHUB_NAMESPACE/meditrack-$service"
+  "${docker_cli[@]}" tag "$CI_PROJECT-$service" "$image:$RELEASE_SHA"
+  "${docker_cli[@]}" push "$image:$RELEASE_SHA" | tee "$tmp_dir/$service-push.log"
+  digest="$(awk -v tag="$RELEASE_SHA:" '$1 == tag && $2 == "digest:" { digest = $3 } END {print digest}' "$tmp_dir/$service-push.log")"
+  [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+  echo "$image@$digest" > "$tmp_dir/$service-image"
+done
+jq -n --arg sha "$RELEASE_SHA" --arg frontend "$(cat "$tmp_dir/frontend-image")" --arg backend "$(cat "$tmp_dir/backend-image")" '{commitSha:$sha, frontendImage:$frontend, backendImage:$backend}' > release.json
+cat release.json
+'''
+        }
+        archiveArtifacts artifacts: 'release.json', fingerprint: true
+      }
+    }
+
+    stage('Queue Azure CD') {
+      steps {
+        withCredentials([string(credentialsId: 'meditrack-azure-pipeline-token', variable: 'AZURE_PIPELINE_TOKEN')]) {
+          sh '''#!/usr/bin/env bash
+set -euo pipefail
+[[ "${AZURE_CD_PIPELINE_ID:-}" =~ ^[0-9]+$ ]] || { echo 'Set AZURE_CD_PIPELINE_ID to the Azure CD definition ID.' >&2; exit 1; }
+[[ "$RELEASE_SHA" == "$(git ls-remote origin refs/heads/main | cut -f1)" ]]
+jq '{resources:{repositories:{self:{refName:"refs/heads/main",version:.commitSha}}},templateParameters:.}' release.json > azure-run-request.json
+
+# Pass the Basic auth header on stdin so the PAT is absent from process arguments.
+auth="$(printf ':%s' "$AZURE_PIPELINE_TOKEN" | openssl base64 -A)"
+unset AZURE_PIPELINE_TOKEN
+echo 'header = "Authorization: Basic '"$auth"'"' | curl --config - --fail --silent --show-error --max-time 30 --header 'Content-Type: application/json' --data-binary @azure-run-request.json "$AZURE_PROJECT_URL/_apis/pipelines/$AZURE_CD_PIPELINE_ID/runs?api-version=7.1" > azure-run.json
+unset auth
+jq -er '"Queued Azure CD run #" + (.id|tostring) + " - " + ._links.web.href' azure-run.json
+'''
+        }
+        archiveArtifacts artifacts: 'azure-run.json', fingerprint: true
+      }
+    }
+  }
+
+  post {
+    always {
+      sh '''#!/usr/bin/env bash
+if [[ -n "${CI_PROJECT:-}" ]]; then
+  docker image rm "$CI_PROJECT-frontend" "$CI_PROJECT-backend" >/dev/null 2>&1 || true
+fi
+'''
+    }
+  }
+}
