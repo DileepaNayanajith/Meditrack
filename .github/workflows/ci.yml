@@ -59,7 +59,8 @@ jobs:
         run: |
           docker compose up -d --no-build --wait --wait-timeout 150
           curl --fail --silent --show-error http://127.0.0.1:8081/ >/dev/null
-          curl --fail --silent --show-error http://127.0.0.1:8081/api/health >/dev/null
+          api_health="$(curl --fail --silent --show-error http://127.0.0.1:8081/api/health)"
+          jq -e '.status == "online" and .database == "connected"' <<<"$api_health" >/dev/null
 
       - name: Stop temporary stack
         if: always()
@@ -89,7 +90,8 @@ jobs:
         run: |
           docker compose up -d --no-build --wait --wait-timeout 150
           curl --fail --silent --show-error http://127.0.0.1:8081/ >/dev/null
-          curl --fail --silent --show-error http://127.0.0.1:8081/api/health >/dev/null
+          api_health="$(curl --fail --silent --show-error http://127.0.0.1:8081/api/health)"
+          jq -e '.status == "online" and .database == "connected"' <<<"$api_health" >/dev/null
 
       - name: Ensure this revision is still main
         run: |
