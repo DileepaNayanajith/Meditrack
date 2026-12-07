@@ -132,15 +132,16 @@ jobs:
           for service in frontend backend; do
             image="$namespace/meditrack-$service"
             docker tag "meditrack-$service" "$image:$GITHUB_SHA"
-            docker push "$image:$GITHUB_SHA"
+            push_log="$RUNNER_TEMP/$service-push.log"
+            docker push "$image:$GITHUB_SHA" | tee "$push_log"
+            digest="$(awk -v tag="$GITHUB_SHA:" '$1 == tag && $2 == "digest:" { digest = $3 } END { print digest }' "$push_log")"
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            printf '%s@%s\n' "$image" "$digest" > "$RUNNER_TEMP/$service-image.txt"
           done
           for service in frontend backend; do
             image="$namespace/meditrack-$service"
             docker tag "meditrack-$service" "$image:latest"
             docker push "$image:latest"
-            digest="$(docker buildx imagetools inspect "$image:$GITHUB_SHA" | awk '/^Digest:/ { print $2; exit }')"
-            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-            printf '%s@%s\n' "$image" "$digest" > "$RUNNER_TEMP/$service-image.txt"
           done
           jq -n --arg sha "$GITHUB_SHA" \
             --arg frontend "$(cat "$RUNNER_TEMP/frontend-image.txt")" \
