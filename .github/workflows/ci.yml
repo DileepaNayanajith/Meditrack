@@ -31,8 +31,8 @@ jobs:
       - name: Lint frontend when configured
         run: npm run lint --if-present
 
-      - name: Test frontend when configured
-        run: npm test --if-present
+      - name: Run frontend unit tests
+        run: node --test test/*.test.js
 
       - name: Build frontend
         run: npm run build
@@ -52,22 +52,85 @@ jobs:
       - name: Validate Docker Compose
         run: docker compose config --quiet
 
-      - name: Build Docker images
-        run: docker compose build --pull frontend backend
+      - name: Build and scan both images
+        run: bash ci/build-and-scan.sh
 
-      - name: Scan application images with Trivy
-        shell: bash
+      - name: Smoke-test Compose stack
         run: |
-          mkdir -p "$RUNNER_TEMP/trivy-cache"
+          docker compose up -d --no-build --wait --wait-timeout 150
+          curl --fail --silent --show-error http://127.0.0.1:8081/ >/dev/null
+          curl --fail --silent --show-error http://127.0.0.1:8081/api/health >/dev/null
+
+      - name: Stop temporary stack
+        if: always()
+        run: docker compose down --volumes
+
+  publish:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: meditrack-ghcr-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout validated revision
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build and scan the exact images to publish
+        run: bash ci/build-and-scan.sh
+
+      - name: Smoke-test the release images
+        run: |
+          docker compose up -d --no-build --wait --wait-timeout 150
+          curl --fail --silent --show-error http://127.0.0.1:8081/ >/dev/null
+          curl --fail --silent --show-error http://127.0.0.1:8081/api/health >/dev/null
+
+      - name: Ensure this revision is still main
+        run: |
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+
+      - name: Sign in and publish to GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          unset GHCR_TOKEN
+          trap 'docker logout ghcr.io' EXIT
+          namespace="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
           for service in frontend backend; do
-            docker save "meditrack-$service" --output "$RUNNER_TEMP/$service.tar"
+            image="$namespace/meditrack-$service"
+            docker tag "meditrack-$service" "$image:$GITHUB_SHA"
+            docker push "$image:$GITHUB_SHA"
           done
-          failed=0
           for service in frontend backend; do
-            docker run --rm \
-              -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" \
-              -v "$RUNNER_TEMP/$service.tar:/image.tar:ro" \
-              aquasec/trivy:0.77.0 image --input /image.tar \
-              --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --timeout 10m || failed=1
+            image="$namespace/meditrack-$service"
+            docker tag "meditrack-$service" "$image:latest"
+            docker push "$image:latest"
+            digest="$(docker buildx imagetools inspect "$image:$GITHUB_SHA" | awk '/^Digest:/ { print $2; exit }')"
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            printf '%s@%s\n' "$image" "$digest" > "$RUNNER_TEMP/$service-image.txt"
           done
-          exit "$failed"
+          jq -n --arg sha "$GITHUB_SHA" \
+            --arg frontend "$(cat "$RUNNER_TEMP/frontend-image.txt")" \
+            --arg backend "$(cat "$RUNNER_TEMP/backend-image.txt")" \
+            '{sha: $sha, frontend: $frontend, backend: $backend}' > "$RUNNER_TEMP/release.json"
+          cat "$RUNNER_TEMP/release.json" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish deployment manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: meditrack-release
+          path: ${{ runner.temp }}/release.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Stop temporary stack
+        if: always()
+        run: docker compose down --volumes
