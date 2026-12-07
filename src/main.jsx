@@ -1,3 +1,4 @@
+import { calculateCartTotal } from './cart.js'
 import React, { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { AlertTriangle, ArrowLeft, ArrowRight, Bell, Box, Check, ClipboardList, DollarSign, Eye, EyeOff, HeartPulse, LayoutDashboard, LockKeyhole, Mail, Minus, PackageCheck, Pencil, Plus, ReceiptText, Search, ShieldCheck, ShoppingCart, Trash2, TrendingUp, UserRound, X } from 'lucide-react'
@@ -146,7 +147,7 @@ function Dashboard({ session, onSignOut }) {
     return days <= 60
   })
   const sellable = medicines.filter((item) => item.expiry_date >= today && Number(item.stock_quantity) > 0 && item.name.toLowerCase().includes(search.toLowerCase()))
-  const cartTotal = cart.reduce((total, item) => total + Number(item.unit_price) * item.quantity, 0)
+  const cartTotal = calculateCartTotal(cart)
 
   function addToCart(medicine) {
     setCheckout({ busy: false, error: '', success: '' })
