@@ -120,15 +120,23 @@ jobs:
         run: |
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
 
-      - name: Sign in and publish to GitHub Container Registry
+      - name: Publish validated images to the container registry
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
           set -euo pipefail
-          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          unset GHCR_TOKEN
-          trap 'docker logout ghcr.io' EXIT
-          namespace="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          if [[ -n "$DOCKERHUB_TOKEN" ]]; then
+            registry=docker.io
+            namespace="$registry/dileepanayanajith"
+            printf '%s' "$DOCKERHUB_TOKEN" | docker login "$registry" -u dileepanayanajith --password-stdin
+          else
+            registry=ghcr.io
+            namespace="$registry/${GITHUB_REPOSITORY_OWNER,,}"
+            printf '%s' "$GHCR_TOKEN" | docker login "$registry" -u "$GITHUB_ACTOR" --password-stdin
+          fi
+          unset DOCKERHUB_TOKEN GHCR_TOKEN
+          trap 'docker logout "$registry"' EXIT
           for service in frontend backend; do
             image="$namespace/meditrack-$service"
             docker tag "meditrack-$service" "$image:$GITHUB_SHA"
