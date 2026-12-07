@@ -7,16 +7,11 @@ pipeline {
     disableConcurrentBuilds()
     skipDefaultCheckout()
     timestamps()
+    timeout(time: 15, unit: 'MINUTES')
   }
 
   triggers {
-    pollSCM('H/5 * * * *')
-  }
-
-  environment {
-    COMPOSE_PROJECT_NAME = 'meditrack'
-    FRONTEND_PORT = '8081'
-    ENV_FILE = '.env.docker.example'
+    cron('H/5 * * * *')
   }
 
   stages {
@@ -26,43 +21,15 @@ pipeline {
       }
     }
 
-    stage('Validate') {
+    stage('Poll validated releases and deploy') {
       steps {
-        sh 'docker version'
-        sh 'docker compose version'
-        sh 'docker compose --env-file "$ENV_FILE" config --quiet'
+        withCredentials([
+          string(credentialsId: 'meditrack-actions-read', variable: 'GH_TOKEN'),
+          usernamePassword(credentialsId: 'meditrack-ghcr-pull', usernameVariable: 'GHCR_USER', passwordVariable: 'GHCR_PULL_TOKEN')
+        ]) {
+          sh 'bash deploy.sh'
+        }
       }
-    }
-
-    stage('Build') {
-      steps {
-        sh 'docker compose --env-file "$ENV_FILE" build'
-      }
-    }
-
-    stage('Test Backend') {
-      steps {
-        sh 'docker compose --env-file "$ENV_FILE" run --rm --no-deps backend npm test'
-      }
-    }
-
-    stage('Deploy') {
-      steps {
-        sh 'docker compose --env-file "$ENV_FILE" up -d --remove-orphans'
-      }
-    }
-
-    stage('Verify') {
-      steps {
-        sh 'docker compose --env-file "$ENV_FILE" ps'
-        sh 'docker compose --env-file "$ENV_FILE" exec -T frontend wget -qO- http://127.0.0.1/api/health'
-      }
-    }
-  }
-
-  post {
-    failure {
-      sh 'docker compose --env-file "$ENV_FILE" logs --tail=100 || true'
     }
   }
 }
