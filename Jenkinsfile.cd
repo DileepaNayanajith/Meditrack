@@ -1,0 +1,149 @@
+
+pipeline {
+  agent { label 'rootless-docker' }
+
+  options {
+    disableConcurrentBuilds()
+    skipDefaultCheckout()
+    timestamps()
+    timeout(time: 45, unit: 'MINUTES')
+  }
+
+  parameters {
+    string(name: 'RELEASE_SHA', defaultValue: '', description: 'Validated Git commit SHA from Meditrack-CI')
+    string(name: 'FRONTEND_IMAGE', defaultValue: '', description: 'Validated frontend image pinned by digest')
+    string(name: 'BACKEND_IMAGE', defaultValue: '', description: 'Validated backend image pinned by digest')
+  }
+
+  environment {
+    AZURE_PROJECT_URL = 'https://dev.azure.com/dileepanayanajith3800265/meditrack'
+    AZURE_CD_PIPELINE_ID = '2'
+  }
+
+  stages {
+    stage('Validate CI release') {
+      steps {
+        deleteDir()
+        script {
+          def upstream = currentBuild.getBuildCauses('hudson.model.Cause$UpstreamCause')
+          if (!upstream.any { it.upstreamProject == 'Meditrack-CI' }) {
+            error('Only Meditrack-CI may trigger this deployment. Run CI to publish a validated release.')
+          }
+        }
+        checkout scm
+        sh '''#!/usr/bin/env bash
+set -euo pipefail
+
+[[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+[[ "$RELEASE_SHA" == "$(git ls-remote origin refs/heads/main | cut -f1)" ]]
+
+[[ "$FRONTEND_IMAGE" =~ ^docker[.]io/dileepanayanajith/meditrack-frontend@sha256:[0-9a-f]{64}$ ]]
+[[ "$BACKEND_IMAGE" =~ ^docker[.]io/dileepanayanajith/meditrack-backend@sha256:[0-9a-f]{64}$ ]]
+
+jq -n --arg sha "$RELEASE_SHA" \
+  --arg frontend "$FRONTEND_IMAGE" \
+  --arg backend "$BACKEND_IMAGE" \
+  '{commitSha:$sha, frontendImage:$frontend, backendImage:$backend}' > release.json
+
+jq '{resources:{repositories:{self:{refName:"refs/heads/main",version:.commitSha}}},templateParameters:.}' release.json > azure-run-request.json
+'''
+        archiveArtifacts artifacts: 'release.json', fingerprint: true
+      }
+    }
+
+    stage('Queue Azure CD') {
+      steps {
+        withCredentials([string(
+          credentialsId: 'meditrack-azure-pipeline-token',
+          variable: 'AZURE_PIPELINE_TOKEN'
+        )]) {
+          sh '''#!/usr/bin/env bash
+set -euo pipefail
+
+[[ "$RELEASE_SHA" == "$(git ls-remote origin refs/heads/main | cut -f1)" ]]
+
+auth="$(printf ':%s' "$AZURE_PIPELINE_TOKEN" | openssl base64 -A)"
+unset AZURE_PIPELINE_TOKEN
+
+printf 'header = "Authorization: Basic %s"\\n' "$auth" |
+curl --config - \
+  --fail \
+  --silent \
+  --show-error \
+  --max-time 30 \
+  --header 'Content-Type: application/json' \
+  --data-binary @azure-run-request.json \
+  "$AZURE_PROJECT_URL/_apis/pipelines/$AZURE_CD_PIPELINE_ID/runs?api-version=7.1" > azure-run.json
+
+unset auth
+
+jq -er '"Queued Azure CD run #" + (.id|tostring) + " - " + ._links.web.href' azure-run.json
+'''
+        }
+        archiveArtifacts artifacts: 'azure-run.json', fingerprint: true
+      }
+    }
+
+    stage('Monitor Azure deployment') {
+      steps {
+        withCredentials([string(
+          credentialsId: 'meditrack-azure-pipeline-token',
+          variable: 'AZURE_PIPELINE_TOKEN'
+        )]) {
+          sh '''#!/usr/bin/env bash
+set -euo pipefail
+
+run_id="$(jq -er '.id | tostring' azure-run.json)"
+[[ "$run_id" =~ ^[0-9]+$ ]]
+
+auth="$(printf ':%s' "$AZURE_PIPELINE_TOKEN" | openssl base64 -A)"
+unset AZURE_PIPELINE_TOKEN
+
+url="$AZURE_PROJECT_URL/_apis/pipelines/$AZURE_CD_PIPELINE_ID/runs/$run_id?api-version=7.1"
+
+while true; do
+  printf 'header = "Authorization: Basic %s"\\n' "$auth" |
+  curl --config - \
+    --fail \
+    --silent \
+    --show-error \
+    --retry 3 \
+    --max-time 30 \
+    "$url" > azure-status.json
+
+  state="$(jq -er '.state' azure-status.json)"
+  result="$(jq -r '.result // "pending"' azure-status.json)"
+
+  printf 'Azure run #%s: state=%s result=%s\\n' "$run_id" "$state" "$result"
+
+  if [[ "$state" == 'completed' ]]; then
+    [[ "$result" == 'succeeded' ]] || exit 1
+    break
+  fi
+
+  sleep 15
+done
+
+unset auth
+'''
+        }
+      }
+    }
+  }
+
+  post {
+    always {
+      archiveArtifacts artifacts: 'azure-status.json',
+        allowEmptyArchive: true,
+        fingerprint: true
+    }
+
+    success {
+      echo 'Azure deployment completed successfully.'
+    }
+
+    unsuccessful {
+      echo 'CD did not confirm a successful deployment. Check the Azure run before retrying; it may still be active.'
+    }
+  }
+}
