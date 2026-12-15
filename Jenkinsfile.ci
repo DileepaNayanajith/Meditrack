@@ -83,10 +83,17 @@ export MYSQL_PASSWORD="$(openssl rand -hex 24)"
 export JWT_SECRET="$(openssl rand -hex 24)"
 export MEDITRACK_FRONTEND_IMAGE="$CI_PROJECT-frontend"
 export MEDITRACK_BACKEND_IMAGE="$CI_PROJECT-backend"
+# MySQL drops privileges inside rootless Docker, so mount readable CI copies.
+export CI_MYSQL_INIT_DIR="$tmp_dir/mysql-init"
+mkdir "$CI_MYSQL_INIT_DIR"
+install -m 0644 backend/database/schema.sql backend/database/seed.sql "$CI_MYSQL_INIT_DIR/"
 cat > "$tmp_dir/compose.ci.yml" <<'YAML'
 services:
   mysql:
     ports: !reset []
+    volumes:
+      - "${CI_MYSQL_INIT_DIR}/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro"
+      - "${CI_MYSQL_INIT_DIR}/seed.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro"
   backend:
     ports: !reset []
     image: ${MEDITRACK_BACKEND_IMAGE}
