@@ -89,7 +89,7 @@
     - name: Pull the exact release images
       community.docker.docker_image_pull:
         name: '{{ item }}'
-        pull: missing
+        pull: not_present
       loop:
         - '{{ frontend_image }}'
         - '{{ backend_image }}'
