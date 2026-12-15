@@ -58,7 +58,7 @@
       ansible.builtin.copy:
         src: '{{ item.src }}'
         dest: '{{ release_dir }}/{{ item.dest }}'
-        mode: '0640'
+        mode: '0644'
       loop:
         - {src: '../compose.yaml', dest: 'compose.yaml'}
         - {src: '../compose.release.yaml', dest: 'compose.release.yaml'}
