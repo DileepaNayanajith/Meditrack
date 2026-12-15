@@ -98,7 +98,7 @@ services:
 YAML
 if ! "${compose[@]}" up -d --no-build --wait --wait-timeout 150; then
   "${compose[@]}" ps --all || true
-  "${compose[@]}" logs --no-color --tail=80 backend || true
+  "${compose[@]}" logs --no-color --tail=80 mysql backend || true
   exit 1
 fi
 "${compose[@]}" exec -T frontend wget -qO /dev/null http://127.0.0.1/
