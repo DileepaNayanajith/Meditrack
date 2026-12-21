@@ -1,6 +1,6 @@
 # Meditrack Azure deployment
 
-GitHub main is polled by Jenkins on the Lab PC. Jenkins tests, builds, scans and smoke-tests the application. When both images are available on Docker Hub, Jenkins queues Azure CD with the commit SHA and the two immutable image references. Azure CD deploys that release to the Azure Ubuntu VM with Ansible.
+GitHub main is polled by Jenkins on the Lab PC. Jenkins tests, builds, scans and smoke-tests the application. When both images are available on Docker Hub, Meditrack-CI triggers the Meditrack-CD Jenkins job with the commit SHA and the two immutable image references. Meditrack-CD deploys that release to the Azure Ubuntu VM with Ansible. The Azure DevOps pipeline remains available as a manual backup.
 
 ## Provision and bootstrap
 
@@ -39,7 +39,9 @@ ansible-playbook -i "$host," -u "$user" --private-key /path/to/meditrack-deploy 
 
 The playbook installs Docker and generates environment values once on the target. The database volume is preserved across app releases. The existing Compose seed is intended for the demo environment.
 
-## Configure Azure CD
+## Configure Azure CD (manual backup)
+
+Before queueing a backup run, confirm that no Meditrack-CD build is active in Jenkins. The two systems do not share a lock.
 
 1. Create a pipeline named **Meditrack-CD** using GitHub and the existing YAML file `azure-pipelines-cd.yml`. Note its numeric definition ID.
 2. Set up an authorized Linux deployment agent in the `meditrack-cd` pool. It needs Git, SSH, Python 3 with venv support, outbound access to GitHub and Python/Ansible package repositories, and SSH reachability to the VM.
@@ -56,11 +58,20 @@ Limit authorization to queue the CD pipeline to the intended operators and Jenki
 
 ## Configure Jenkins CI on the Lab PC
 
-Create a separate **Meditrack-CI** job using **Pipeline script from SCM**, the Meditrack GitHub repository, branch `*/main`, and script path `Jenkinsfile.ci`. The registered `rootless-docker` agent needs Docker, Compose with `!reset` support, Git, Bash, curl, OpenSSL and jq. Configure `AZURE_CD_PIPELINE_ID` as a Jenkins environment variable available to this job. Run the job once after setup to register its SCM polling trigger.
+Create a separate **Meditrack-CI** job using **Pipeline script from SCM**, the Meditrack GitHub repository, branch `*/main`, and script path `Jenkinsfile.ci`. The registered `rootless-docker` agent needs Docker, Compose with `!reset` support, Git, Bash, curl, OpenSSL and jq. Run the job once after setup to register its SCM polling trigger.
 
 | Jenkins credential ID | Type | Value |
 | --- | --- | --- |
 | `meditrack-dockerhub-push` | Username with password | `dileepanayanajith` and a Docker Hub token with write access |
-| `meditrack-azure-pipeline-token` | Secret text | An Azure DevOps token authorized to queue **Meditrack-CD** |
 
-For the demo, push a visible login-page change to main. Show Jenkins test/build results and its `release.json` artifact, the commit tag in both Docker Hub repositories, the Azure CD run ID, and the updated app on the Azure VM. Compare the same SHA throughout. After end-to-end verification, disable the old Lab deployment job's schedule and the old GitHub Actions publish trigger so they no longer compete with the new flow.
+## Configure Jenkins CD on the Lab PC
+
+The **Meditrack-CD** job uses **Pipeline script from SCM**, branch `*/main`, and script path `Jenkinsfile.cd`. Only Meditrack-CI can start a deployment. The agent also needs Docker Buildx, SSH, and Python 3 with venv support.
+
+| Jenkins credential ID | Type | Value |
+| --- | --- | --- |
+| `meditrack-deploy-ssh` | SSH Username with private key | The VM deployment user and its private key |
+| `meditrack-known-hosts` | Secret file | Verified SSH known-hosts entry for the VM |
+| `meditrack-deploy-host` | Secret text | VM IP or DNS name, matching the known-hosts entry |
+
+For the demo, push a visible login-page change to main. Show Jenkins test/build results and its `release.json` artifact, the commit tag in both Docker Hub repositories, the Meditrack-CD build and its Ansible result, and the updated app on the Azure VM. Compare the same SHA throughout. After end-to-end verification, disable the old Lab deployment job's schedule and the old GitHub Actions publish trigger so they no longer compete with the new flow.

@@ -29,11 +29,6 @@ pipeline {
     )
   }
 
-  environment {
-    AZURE_PROJECT_URL = 'https://dev.azure.com/dileepanayanajith3800265/meditrack'
-    AZURE_CD_PIPELINE_ID = '2'
-  }
-
   stages {
 
     stage('Validate CI release') {
@@ -72,6 +67,8 @@ echo "Validating release SHA..."
 
 [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
 
+[[ "$(git rev-parse HEAD)" == "$RELEASE_SHA" ]]
+
 [[ "$RELEASE_SHA" == "$(git ls-remote origin refs/heads/main | cut -f1)" ]]
 
 echo "Validating frontend image..."
@@ -89,17 +86,14 @@ jq -n \
   '{commitSha:$sha, frontendImage:$frontend, backendImage:$backend}' \
   > release.json
 
-jq '{
-  resources:{
-    repositories:{
-      self:{
-        refName:"refs/heads/main",
-        version:.commitSha
-      }
-    }
-  },
-  templateParameters:.
-}' release.json > azure-run-request.json
+# CI pushes each image under the commit SHA tag. The digests handed over must
+# be the ones published for this commit.
+for image in "$FRONTEND_IMAGE" "$BACKEND_IMAGE"; do
+  repository="${image%@*}"
+  published="$(timeout 60 docker buildx imagetools inspect "$repository:$RELEASE_SHA" --format '{{.Manifest.Digest}}')"
+  echo "Published digest for $repository:$RELEASE_SHA is $published"
+  [[ "$published" == "${image#*@}" ]]
+done
 
 echo "Validated release:"
 cat release.json
@@ -112,108 +106,75 @@ echo "Release validation successful."
       }
     }
 
-    stage('Queue Azure CD') {
+    stage('Deploy and verify with Ansible') {
       steps {
-
         withCredentials([
+          sshUserPrivateKey(
+            credentialsId: 'meditrack-deploy-ssh',
+            keyFileVariable: 'SSH_PRIVATE_KEY',
+            usernameVariable: 'DEPLOY_USER'
+          ),
+          file(
+            credentialsId: 'meditrack-known-hosts',
+            variable: 'SSH_KNOWN_HOSTS'
+          ),
           string(
-            credentialsId: 'meditrack-azure-pipeline-token',
-            variable: 'AZURE_PIPELINE_TOKEN'
+            credentialsId: 'meditrack-deploy-host',
+            variable: 'DEPLOY_HOST'
           )
         ]) {
-
           sh '''#!/usr/bin/env bash
 set -euo pipefail
+umask 077
 
+[[ -n "$DEPLOY_HOST" && -n "$DEPLOY_USER" ]]
+
+tmp_dir="$(mktemp -d)"
+trap 'rm -rf "$tmp_dir"' EXIT
+
+cp "$SSH_KNOWN_HOSTS" "$tmp_dir/known_hosts"
+
+if ! ssh-keygen -F "$DEPLOY_HOST" -f "$tmp_dir/known_hosts" >/dev/null; then
+  echo 'The known-hosts credential has no entry for the deployment host.'
+  exit 1
+fi
+
+export ANSIBLE_HOME="$tmp_dir/ansible"
+export ANSIBLE_COLLECTIONS_PATH="$tmp_dir/collections"
+export ANSIBLE_HOST_KEY_CHECKING=True
+export ANSIBLE_SSH_ARGS="-o UserKnownHostsFile=$tmp_dir/known_hosts -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes"
+
+python3 -m venv "$tmp_dir/venv"
+"$tmp_dir/venv/bin/pip" install --quiet 'ansible-core>=2.19,<2.20'
+"$tmp_dir/venv/bin/ansible-galaxy" collection install -r ansible/requirements.yml
+
+jq '{release_sha:.commitSha, frontend_image:.frontendImage, backend_image:.backendImage}' \
+  release.json > "$tmp_dir/release.json"
+
+# Main may have moved while the tools were installing.
 [[ "$RELEASE_SHA" == "$(git ls-remote origin refs/heads/main | cut -f1)" ]]
 
-echo "Triggering Azure DevOps CD pipeline..."
-
-auth="$(printf ':%s' "$AZURE_PIPELINE_TOKEN" | openssl base64 -A)"
-
-unset AZURE_PIPELINE_TOKEN
-
-printf 'header = "Authorization: Basic %s"\\n' "$auth" |
-curl --config - \
-  --fail \
-  --silent \
-  --show-error \
-  --max-time 30 \
-  --header 'Content-Type: application/json' \
-  --data-binary @azure-run-request.json \
-  "$AZURE_PROJECT_URL/_apis/pipelines/$AZURE_CD_PIPELINE_ID/runs?api-version=7.1" \
-  > azure-run.json
-
-unset auth
-
-jq -er '"Queued Azure CD run #" + (.id|tostring) + " - " + ._links.web.href' azure-run.json
+"$tmp_dir/venv/bin/ansible-playbook" \
+  -i "$DEPLOY_HOST," \
+  -u "$DEPLOY_USER" \
+  --private-key "$SSH_PRIVATE_KEY" \
+  -e "@$tmp_dir/release.json" \
+  ansible/deploy.yml
 '''
-        }
-
-        archiveArtifacts artifacts: 'azure-run.json',
-          fingerprint: true
-      }
-    }
-
-    stage('Monitor Azure deployment') {
-      steps {
-
-        withCredentials([
-          string(
-            credentialsId: 'meditrack-azure-pipeline-token',
-            variable: 'AZURE_PIPELINE_TOKEN'
-          )
-        ]) {
 
           sh '''#!/usr/bin/env bash
 set -euo pipefail
 
-run_id="$(jq -er '.id | tostring' azure-run.json)"
+echo 'Checking the Azure app and API from the Jenkins agent...'
 
-[[ "$run_id" =~ ^[0-9]+$ ]]
+check=(curl --fail --silent --show-error --max-time 15 --retry 5 --retry-delay 5 --retry-all-errors)
 
-auth="$(printf ':%s' "$AZURE_PIPELINE_TOKEN" | openssl base64 -A)"
+"${check[@]}" --output /dev/null "http://$DEPLOY_HOST:8081/"
+echo 'Frontend: HTTP 200'
 
-unset AZURE_PIPELINE_TOKEN
-
-url="$AZURE_PROJECT_URL/_apis/pipelines/$AZURE_CD_PIPELINE_ID/runs/$run_id?api-version=7.1"
-
-echo "Monitoring Azure deployment run #$run_id"
-
-while true; do
-
-  printf 'header = "Authorization: Basic %s"\\n' "$auth" |
-  curl --config - \
-    --fail \
-    --silent \
-    --show-error \
-    --retry 3 \
-    --max-time 30 \
-    "$url" > azure-status.json
-
-  state="$(jq -er '.state' azure-status.json)"
-  result="$(jq -r '.result // "pending"' azure-status.json)"
-
-  printf 'Azure run #%s: state=%s result=%s\\n' \
-    "$run_id" "$state" "$result"
-
-  if [[ "$state" == 'completed' ]]; then
-
-    if [[ "$result" != 'succeeded' ]]; then
-      echo "Azure deployment failed: $result"
-      exit 1
-    fi
-
-    echo "Azure deployment completed successfully."
-    break
-
-  fi
-
-  sleep 15
-
-done
-
-unset auth
+"${check[@]}" --output azure-health.json "http://$DEPLOY_HOST:8081/api/health"
+jq -e '.status == "online" and .database == "connected"' azure-health.json
+cat azure-health.json
 '''
         }
       }
@@ -223,7 +184,7 @@ unset auth
   post {
 
     always {
-      archiveArtifacts artifacts: 'azure-status.json',
+      archiveArtifacts artifacts: 'azure-health.json',
         allowEmptyArchive: true,
         fingerprint: true
     }
@@ -231,15 +192,15 @@ unset auth
     success {
       echo '========================================'
       echo 'MEDITRACK CD SUCCESS'
-      echo 'Azure deployment completed successfully.'
+      echo 'Ansible deployment and Azure health checks passed.'
       echo '========================================'
     }
 
     unsuccessful {
       echo '========================================'
       echo 'MEDITRACK CD UNSUCCESSFUL'
-      echo 'Check the Jenkins and Azure deployment logs.'
-      echo 'Check the Azure run before retrying.'
+      echo 'Check the Ansible output above.'
+      echo 'A failed release restores the previous healthy images.'
       echo '========================================'
     }
   }
