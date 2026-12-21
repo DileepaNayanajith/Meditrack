@@ -55,12 +55,12 @@ git archive HEAD | docker run --rm -i node:22-bookworm-slim sh -ec '
   npm test
 '
 
-docker build --pull \
+docker build --pull --no-cache \
   --label "org.opencontainers.image.source=$SOURCE_URL" \
   --label "org.opencontainers.image.revision=$RELEASE_SHA" \
   -t "$CI_PROJECT-frontend" .
 
-docker build --pull \
+docker build --pull --no-cache \
   --label "org.opencontainers.image.source=$SOURCE_URL" \
   --label "org.opencontainers.image.revision=$RELEASE_SHA" \
   -t "$CI_PROJECT-backend" backend
