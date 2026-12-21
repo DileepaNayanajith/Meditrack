@@ -139,6 +139,16 @@ if ! ssh-keygen -F "$DEPLOY_HOST" -f "$tmp_dir/known_hosts" >/dev/null; then
   exit 1
 fi
 
+# Pasted keys can carry CRLF line endings or lack the final newline, and
+# OpenSSH rejects both. Normalize a private copy and check that it loads.
+awk '{ gsub(/\\r/, ""); print }' "$SSH_PRIVATE_KEY" > "$tmp_dir/deploy_key"
+chmod 600 "$tmp_dir/deploy_key"
+
+if ! ssh-keygen -y -P '' -f "$tmp_dir/deploy_key" >/dev/null 2>&1; then
+  echo 'The meditrack-deploy-ssh credential is not a usable private key without a passphrase.'
+  exit 1
+fi
+
 export ANSIBLE_HOME="$tmp_dir/ansible"
 export ANSIBLE_COLLECTIONS_PATH="$tmp_dir/collections"
 export ANSIBLE_HOST_KEY_CHECKING=True
@@ -157,7 +167,7 @@ jq '{release_sha:.commitSha, frontend_image:.frontendImage, backend_image:.backe
 "$tmp_dir/venv/bin/ansible-playbook" \
   -i "$DEPLOY_HOST," \
   -u "$DEPLOY_USER" \
-  --private-key "$SSH_PRIVATE_KEY" \
+  --private-key "$tmp_dir/deploy_key" \
   -e "@$tmp_dir/release.json" \
   ansible/deploy.yml
 '''
