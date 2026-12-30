@@ -156,7 +156,49 @@ export ANSIBLE_SSH_ARGS="-o UserKnownHostsFile=$tmp_dir/known_hosts -o StrictHos
 
 python3 -m venv "$tmp_dir/venv"
 "$tmp_dir/venv/bin/pip" install --quiet 'ansible-core>=2.19,<2.20'
-"$tmp_dir/venv/bin/ansible-galaxy" collection install -r ansible/requirements.yml
+galaxy="$tmp_dir/venv/bin/ansible-galaxy"
+collections_dir="$ANSIBLE_COLLECTIONS_PATH/ansible_collections"
+
+# Keep the last good install on the agent, keyed by the requirements file,
+# so a Galaxy outage does not block a validated release.
+requirements_key="$(sha256sum ansible/requirements.yml | cut -c1-16)"
+cache_root="${MEDITRACK_ANSIBLE_CACHE:-$HOME/.cache/meditrack/ansible-collections}"
+cache_dir="$cache_root/$requirements_key"
+
+installed=false
+for attempt in 1 2 3 4 5; do
+  if "$galaxy" collection install -r ansible/requirements.yml; then
+    installed=true
+    break
+  fi
+  if (( attempt < 5 )); then
+    delay=$(( 10 * 2 ** (attempt - 1) ))
+    echo "Ansible Galaxy install failed (attempt $attempt of 5). Retrying in ${delay}s."
+    sleep "$delay"
+  fi
+done
+
+if [[ "$installed" == true ]]; then
+  mkdir -p "$cache_root"
+  rm -rf "$cache_dir.new"
+  mkdir "$cache_dir.new"
+  cp -R "$collections_dir" "$cache_dir.new/"
+  rm -rf "$cache_dir"
+  mv "$cache_dir.new" "$cache_dir"
+  echo "Updated the collection cache in $cache_dir"
+elif [[ -d "$cache_dir/ansible_collections" ]]; then
+  echo "Ansible Galaxy is unavailable. Using the cached collections in $cache_dir"
+  rm -rf "$collections_dir"
+  mkdir -p "$ANSIBLE_COLLECTIONS_PATH"
+  cp -R "$cache_dir/ansible_collections" "$ANSIBLE_COLLECTIONS_PATH/"
+  # Fails unless the cached versions satisfy ansible/requirements.yml.
+  "$galaxy" collection install --offline -r ansible/requirements.yml
+else
+  echo "Ansible Galaxy is unavailable and $cache_dir has no cached collections."
+  exit 1
+fi
+
+"$galaxy" collection list
 
 jq '{release_sha:.commitSha, frontend_image:.frontendImage, backend_image:.backendImage}' \
   release.json > "$tmp_dir/release.json"
