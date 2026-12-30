@@ -74,4 +74,8 @@ The **Meditrack-CD** job uses **Pipeline script from SCM**, branch `*/main`, and
 | `meditrack-known-hosts` | Secret file | Verified SSH known-hosts entry for the VM |
 | `meditrack-deploy-host` | Secret text | VM IP or DNS name, matching the known-hosts entry |
 
+Meditrack-CD removes carriage returns from the pasted key, adds a missing final newline, and checks the key with `ssh-keygen -y` before Ansible starts. If the build stops with "not a usable private key", paste the whole key again, including its first and last lines, and make sure it has no passphrase. If SSH then reports `Permission denied (publickey)`, compare the key's fingerprint with the VM user's `authorized_keys` entry and check the username.
+
+Meditrack-CD can only be started by Meditrack-CI, so a new deployment needs a new commit on main. Do not run the Azure DevOps backup while a Meditrack-CD build is active, because the two do not share a lock.
+
 For the demo, push a visible login-page change to main. Show Jenkins test/build results and its `release.json` artifact, the commit tag in both Docker Hub repositories, the Meditrack-CD build and its Ansible result, and the updated app on the Azure VM. Compare the same SHA throughout. After end-to-end verification, disable the old Lab deployment job's schedule and the old GitHub Actions publish trigger so they no longer compete with the new flow.

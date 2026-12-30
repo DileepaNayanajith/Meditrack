@@ -194,9 +194,17 @@ cat azure-health.json
   post {
 
     always {
-      archiveArtifacts artifacts: 'azure-health.json',
-        allowEmptyArchive: true,
-        fingerprint: true
+      script {
+        // If the agent disconnected, there is no workspace to archive from.
+        // Keep the build's real failure instead of replacing it with this one.
+        try {
+          archiveArtifacts artifacts: 'azure-health.json',
+            allowEmptyArchive: true,
+            fingerprint: true
+        } catch (err) {
+          echo "Skipped archiving azure-health.json: ${err}"
+        }
+      }
     }
 
     success {
