@@ -63,21 +63,33 @@ pipeline {
         sh '''#!/usr/bin/env bash
 set -euo pipefail
 
+fail() {
+  echo "Release validation failed: $*" >&2
+  exit 1
+}
+
 echo "Validating release SHA..."
 
-[[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+[[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+  fail "RELEASE_SHA '$RELEASE_SHA' is not a full commit SHA."
 
-[[ "$(git rev-parse HEAD)" == "$RELEASE_SHA" ]]
+checked_out="$(git rev-parse HEAD)"
+[[ "$checked_out" == "$RELEASE_SHA" ]] ||
+  fail "checked-out commit $checked_out is not RELEASE_SHA $RELEASE_SHA."
 
-[[ "$RELEASE_SHA" == "$(git ls-remote origin refs/heads/main | cut -f1)" ]]
+main_sha="$(git ls-remote origin refs/heads/main | cut -f1)"
+[[ "$main_sha" == "$RELEASE_SHA" ]] ||
+  fail "main is now $main_sha, not RELEASE_SHA $RELEASE_SHA. A newer CI run will deploy it."
 
 echo "Validating frontend image..."
 
-[[ "$FRONTEND_IMAGE" =~ ^docker[.]io/dileepanayanajith/meditrack-frontend@sha256:[0-9a-f]{64}$ ]]
+[[ "$FRONTEND_IMAGE" =~ ^docker[.]io/dileepanayanajith/meditrack-frontend@sha256:[0-9a-f]{64}$ ]] ||
+  fail "FRONTEND_IMAGE '$FRONTEND_IMAGE' is not an approved frontend image pinned by digest."
 
 echo "Validating backend image..."
 
-[[ "$BACKEND_IMAGE" =~ ^docker[.]io/dileepanayanajith/meditrack-backend@sha256:[0-9a-f]{64}$ ]]
+[[ "$BACKEND_IMAGE" =~ ^docker[.]io/dileepanayanajith/meditrack-backend@sha256:[0-9a-f]{64}$ ]] ||
+  fail "BACKEND_IMAGE '$BACKEND_IMAGE' is not an approved backend image pinned by digest."
 
 jq -n \
   --arg sha "$RELEASE_SHA" \
@@ -86,13 +98,41 @@ jq -n \
   '{commitSha:$sha, frontendImage:$frontend, backendImage:$backend}' \
   > release.json
 
-# CI pushes each image under the commit SHA tag. The digests handed over must
-# be the ones published for this commit.
+# Meditrack-CI pushes each image under a tag only Jenkins writes. The digests
+# handed over must be exactly the ones published under it. Lookup failures are
+# retried; a digest mismatch fails at once.
+release_tag="jenkins-$RELEASE_SHA"
+lookup_error="$(mktemp)"
+trap 'rm -f "$lookup_error"' EXIT
+
 for image in "$FRONTEND_IMAGE" "$BACKEND_IMAGE"; do
   repository="${image%@*}"
-  published="$(timeout 60 docker buildx imagetools inspect "$repository:$RELEASE_SHA" --format '{{.Manifest.Digest}}')"
-  echo "Published digest for $repository:$RELEASE_SHA is $published"
-  [[ "$published" == "${image#*@}" ]]
+  expected="${image#*@}"
+  published=''
+
+  for attempt in 1 2 3 4 5; do
+    if published="$(timeout 60 docker buildx imagetools inspect "$repository:$release_tag" --format '{{.Manifest.Digest}}' 2>"$lookup_error")"; then
+      status=0
+    else
+      status=$?
+    fi
+    if (( status == 0 )) && [[ "$published" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+      break
+    fi
+    published=''
+    echo "Registry lookup of $repository:$release_tag failed (attempt $attempt of 5, exit $status): $(tail -n 3 "$lookup_error" | tr '\\n' ' ')"
+    if (( attempt < 5 )); then
+      sleep $(( 5 * 2 ** (attempt - 1) ))
+    fi
+  done
+
+  [[ -n "$published" ]] ||
+    fail "could not read the digest of $repository:$release_tag from Docker Hub after 5 attempts."
+
+  echo "Published digest for $repository:$release_tag is $published"
+
+  [[ "$published" == "$expected" ]] ||
+    fail "$repository:$release_tag points to $published, but Meditrack-CI passed $expected."
 done
 
 echo "Validated release:"

@@ -170,6 +170,10 @@ docker_host="${DOCKER_HOST:-$(docker context inspect "$(docker context show)" --
 
 docker_cli=(docker --config "$tmp_dir" --host "$docker_host")
 
+# GitHub Actions also pushes the plain commit SHA tag to these repositories.
+# Jenkins publishes its own tag so the CD digest check cannot race with it.
+release_tag="jenkins-$RELEASE_SHA"
+
 trap 'rm -rf "$tmp_dir"' EXIT
 
 printf '%s' "$DOCKERHUB_TOKEN" |
@@ -181,12 +185,12 @@ for service in frontend backend; do
 
   image="$DOCKERHUB_NAMESPACE/meditrack-$service"
 
-  "${docker_cli[@]}" tag "$CI_PROJECT-$service" "$image:$RELEASE_SHA"
+  "${docker_cli[@]}" tag "$CI_PROJECT-$service" "$image:$release_tag"
 
-  "${docker_cli[@]}" push "$image:$RELEASE_SHA" |
+  "${docker_cli[@]}" push "$image:$release_tag" |
     tee "$tmp_dir/$service-push.log"
 
-  digest="$(awk -v tag="$RELEASE_SHA:" '$1 == tag && $2 == "digest:" { digest = $3 } END {print digest}' "$tmp_dir/$service-push.log")"
+  digest="$(awk -v tag="$release_tag:" '$1 == tag && $2 == "digest:" { digest = $3 } END {print digest}' "$tmp_dir/$service-push.log")"
 
   [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
 
