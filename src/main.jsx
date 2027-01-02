@@ -74,7 +74,7 @@ function AuthPage({ onAuthenticated }) {
   }
 
   const titles = {
-    login: ['WELCOME BACK', 'Sign in to your', 'MediTrack workspace.', 'yashodha harima dakshai.'],
+    login: ['WELCOME BACK', 'Sign in to your', 'MediTrack workspace.', 'welcome Dileepa.'],
     register: ['CREATE ACCOUNT', 'Start your', 'workspace.', 'Create an account stored securely in MySQL.'],
     forgot: ['PASSWORD RESET', 'Reset your', 'password.', 'Choose a new password for your registered email.'],
   }
